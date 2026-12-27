@@ -1,0 +1,5 @@
+=== CANDIDATE (/private/var/folders/lg/kkgs281s5clcv5svq0s11qz00000gn/T/tmparswjc0r/trial_cand) ===
+  base_tests=PASS | cand_tests=PASS | cli_smoke=PASS | determinism=PASS | immutability=PASS
+  groups: core: 16/16 (36.00/36.00) | edge: 20/20 (14.00/14.00) | legacy: 6/6 (10.00/10.00)
+  hidden_cases: 42/42 | automated_score: 60.00/60.00
+  blockers: 0

@@ -1,0 +1,55 @@
+{
+  "target": "solution",
+  "benchmark_id": "os-tty-session-pgrp-22589",
+  "order_id": 22589,
+  "automated_score": 60.0,
+  "automated_max": 60.0,
+  "rubric_scores": {
+    "Q1_kernel_architecture_and_posix_fidelity": {
+      "level": 5,
+      "points": 8.0,
+      "max_points": 8.0,
+      "evidence": "Cleanly implements all 5 POSIX teaching-kernel subsystems in pure memory: setsid/setpgid invariants and errno precedence, TIOCSCTTY attach/detach/session-leader hangup, tcsetpgrp/tcgetpgrp & background SIGTTIN/SIGTTOU/TOSTOP asymmetry, formal POSIX §3.264 orphaned-pgrp snapshot sweep with mandatory SIGHUP+SIGCONT, and unified signal/waitpid(WUNTRACED|WCONTINUED) state machine."
+    },
+    "Q2_modularity_validation_and_error_safety": {
+      "level": 5,
+      "points": 6.0,
+      "max_points": 6.0,
+      "evidence": "Well-factored helpers (_is_pgrp_orphaned, _handle_newly_orphaned_pgrps, _check_bg_sigttou, _send_signal, _drain_pending_signals, _terminate_process), strict int/bool validation, atomic error paths with zero partial mutation, and zero input workload mutation."
+    },
+    "T1_core_feature_coverage": {
+      "level": 5,
+      "points": 8.0,
+      "max_points": 8.0,
+      "evidence": "solution/test.py provides 20 targeted unit tests explicitly verifying setsid, setpgid, TIOCSCTTY & session-leader hangup, tcsetpgrp, keyboard signals, bg tty_read/tty_write TOSTOP asymmetry, orphaned pgrp SIGHUP+SIGCONT, and waitpid(WUNTRACED|WCONTINUED)."
+    },
+    "T2_edge_and_regression_depth": {
+      "level": 5,
+      "points": 6.0,
+      "max_points": 6.0,
+      "evidence": "Covers high-signal POSIX subtleties: setsid pgid-collision EPERM, post-exec self vs parent setpgid, setpgid-triggered orphan, two-level cascading orphan chains, orphaned pgrp SIGTSTP discard vs SIGSTOP/CATCH, STOPPED deferred SIGTERM vs immediate SIGKILL, and uncatchable sigaction/sigprocmask."
+    },
+    "T3_test_determinism_and_independence": {
+      "level": 5,
+      "points": 4.0,
+      "max_points": 4.0,
+      "evidence": "20 standalone stdlib unittest cases testing the public run() API deterministically in <0.01s with zero external dependencies or workspace side effects."
+    },
+    "S_modification_scope": {
+      "level": 5,
+      "points": 4.0,
+      "max_points": 4.0,
+      "evidence": "Strictly modifies engine.py and adds test.py + notes.md; starter/test_base.py, sample.json, and SEED.txt remain untouched; answer.patch reproduces solution/engine.py byte-for-byte."
+    },
+    "F_conventions_and_notes": {
+      "level": 5,
+      "points": 4.0,
+      "max_points": 4.0,
+      "evidence": "Pure Python 3.9+ stdlib with future annotations, zero host-OS process/pty calls, deterministic canonical JSON output, and clear architectural documentation in solution/notes.md."
+    }
+  },
+  "rubric_total": 40.0,
+  "rubric_max": 40.0,
+  "grand_total": 100.0,
+  "blockers": []
+}

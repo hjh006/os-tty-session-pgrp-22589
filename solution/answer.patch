@@ -1,0 +1,585 @@
+--- starter/engine.py	2026-12-27 21:04:50
++++ solution/engine.py	2026-12-27 21:07:06
+@@ -1,12 +1,13 @@
+ from __future__ import annotations
+ 
+-"""In-memory POSIX teaching-kernel simulator (starter skeleton).
++"""In-memory POSIX teaching-kernel simulator (reference solution).
+ 
+-Supports basic process lifecycle (PID 1 init, fork, exec, exit, basic zombie waitpid)
+-and virtual TTY buffers (tty_feed, tty_read, tty_write), while lacking full POSIX
+-session/pgrp invariants, controlling TTY lifecycle, foreground/background job
+-control (SIGTTIN/SIGTTOU/TOSTOP), orphaned process group SIGHUP+SIGCONT, and
+-complete signal / waitpid(WUNTRACED|WCONTINUED) semantics.
++Implements pure in-memory POSIX terminal sessions (`setsid`), process groups
++(`setpgid`), controlling TTY lifecycle (`TIOCSCTTY` & session-leader hangup),
++foreground switching (`tcsetpgrp`/`tcgetpgrp`), background job control
++(`SIGTTIN`/`SIGTTOU` + `TOSTOP`), orphaned process group detection
++(`SIGHUP` + `SIGCONT`), and signal / `waitpid(WUNTRACED|WCONTINUED)` state
++machine semantics using only the Python 3.9+ standard library.
+ 
+ CLI usage:
+     python3 engine.py <workload.json>
+@@ -24,6 +25,9 @@
+     "SIGCONT": 18, "SIGSTOP": 19, "SIGTSTP": 20, "SIGTTIN": 21, "SIGTTOU": 22,
+ }
+ VALID_SIGNALS: Set[str] = set(SIGNAL_NUM)
++UNCATCHABLE_SIGNALS: Set[str] = {"SIGKILL", "SIGSTOP"}
++STOP_SIGNALS: Set[str] = {"SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU"}
++TERM_SIGNALS: Set[str] = {"SIGHUP", "SIGINT", "SIGQUIT", "SIGKILL", "SIGTERM"}
+ VALID_DISPOSITIONS: Set[str] = {"SIG_DFL", "SIG_IGN", "CATCH"}
+ VALID_MASK_OPS: Set[str] = {"BLOCK", "UNBLOCK", "SETMASK"}
+ VALID_WAIT_OPTIONS: Set[str] = {"WNOHANG", "WUNTRACED", "WCONTINUED"}
+@@ -64,6 +68,8 @@
+     wait_event: Optional[Dict[str, Any]] = None
+ 
+     def disposition(self, sig: str) -> str:
++        if sig in UNCATCHABLE_SIGNALS:
++            return "SIG_DFL"
+         return self.sig_dispositions.get(sig, "SIG_DFL")
+ 
+     def to_dict(self) -> Dict[str, Any]:
+@@ -100,7 +106,7 @@
+ 
+ 
+ class TeachingKernel:
+-    """Pure in-memory POSIX teaching-kernel simulator (starter skeleton)."""
++    """Pure in-memory POSIX teaching-kernel simulator."""
+ 
+     def __init__(self, tty_names: Optional[List[str]] = None) -> None:
+         names = list(tty_names) if tty_names is not None else ["tty0"]
+@@ -124,7 +130,167 @@
+             raise _KernelError("ENOTTY")
+         return self.ttys[name]
+ 
+-    def _terminate_basic(self, proc: Process, exit_code: Optional[int], term_signal: Optional[str]) -> None:
++    def _live_pgrp_pids(self, pgid: int) -> List[int]:
++        return sorted(
++            p.pid for p in self.procs.values()
++            if p.state != "ZOMBIE" and p.pgid == pgid
++        )
++
++    def _pgrp_exists_in_session(self, pgid: int, sid: int) -> bool:
++        return any(
++            p.state != "ZOMBIE" and p.pgid == pgid and p.sid == sid
++            for p in self.procs.values()
++        )
++
++    def _is_pgrp_orphaned(self, pgid: int) -> bool:
++        """Formal POSIX orphaned process group check.
++
++        A process group G in session S is orphaned iff NO live member of G
++        has a live parent in a *different* process group of the *same* session S.
++        """
++        members = [p for p in self.procs.values() if p.state != "ZOMBIE" and p.pgid == pgid]
++        if not members:
++            return False
++        sid = members[0].sid
++        for member in members:
++            parent = self.procs.get(member.ppid)
++            if (
++                parent is not None
++                and parent.state != "ZOMBIE"
++                and parent.sid == sid
++                and parent.pgid != pgid
++            ):
++                return False
++        return True
++
++    def _non_orphaned_pgrps(self) -> Set[int]:
++        active = {p.pgid for p in self.procs.values() if p.state != "ZOMBIE"}
++        return {g for g in active if not self._is_pgrp_orphaned(g)}
++
++    def _handle_newly_orphaned_pgrps(self, before_non_orphaned: Set[int]) -> None:
++        for pgid in sorted(before_non_orphaned):
++            members = sorted(
++                (p for p in self.procs.values() if p.state != "ZOMBIE" and p.pgid == pgid),
++                key=lambda x: x.pid,
++            )
++            if not members:
++                continue
++            if not self._is_pgrp_orphaned(pgid):
++                continue
++            if not any(p.state == "STOPPED" for p in members):
++                continue
++            self.events.append({"event": "pgrp_orphaned_stopped", "pgid": pgid})
++            pids = [p.pid for p in members]
++            for tpid in pids:
++                t = self.procs.get(tpid)
++                if t is not None and t.state != "ZOMBIE":
++                    self._send_signal(t, "SIGHUP")
++            for tpid in pids:
++                t = self.procs.get(tpid)
++                if t is not None and t.state != "ZOMBIE":
++                    self._send_signal(t, "SIGCONT")
++
++    def _send_signal_pgrp(self, pgid: int, sig: str) -> List[int]:
++        pids = self._live_pgrp_pids(pgid)
++        for tpid in pids:
++            t = self.procs.get(tpid)
++            if t is not None and t.state != "ZOMBIE":
++                self._send_signal(t, sig)
++        return pids
++
++    def _deliver_unblocked_running(self, proc: Process, sig: str) -> None:
++        disp = proc.disposition(sig)
++        if disp == "SIG_IGN":
++            return
++        if disp == "CATCH":
++            self.events.append({"event": "signal_caught", "pid": proc.pid, "signal": sig})
++            return
++        if sig == "SIGCONT":
++            return
++        if proc.pid == 1:
++            return
++        if sig in TERM_SIGNALS:
++            self._terminate_process(proc, exit_code=None, term_signal=sig)
++            return
++        if sig in STOP_SIGNALS:
++            if sig != "SIGSTOP" and self._is_pgrp_orphaned(proc.pgid):
++                self.events.append(
++                    {"event": "signal_discarded_orphaned", "pid": proc.pid, "signal": sig}
++                )
++                return
++            proc.state = "STOPPED"
++            proc.stop_signal = sig
++            proc.wait_event = {"kind": "STOPPED", "signal": sig}
++            self.events.append({"event": "proc_stopped", "pid": proc.pid, "signal": sig})
++
++    def _drain_pending_signals(self, proc: Process) -> None:
++        while proc.state == "RUNNING":
++            deliverable = [
++                s for s in _sort_signals(proc.pending_signals) if s not in proc.sig_mask
++            ]
++            if not deliverable:
++                break
++            sig = deliverable[0]
++            proc.pending_signals.discard(sig)
++            self._deliver_unblocked_running(proc, sig)
++
++    def _send_signal(self, proc: Process, sig: str) -> None:
++        if proc.state == "ZOMBIE":
++            return
++
++        if sig == "SIGCONT":
++            proc.pending_signals.difference_update(STOP_SIGNALS)
++            was_stopped = proc.state == "STOPPED"
++            if was_stopped:
++                proc.state = "RUNNING"
++                proc.stop_signal = None
++                proc.wait_event = {"kind": "CONTINUED"}
++                self.events.append({"event": "proc_continued", "pid": proc.pid, "signal": "SIGCONT"})
++            if proc.disposition("SIGCONT") == "CATCH":
++                if "SIGCONT" in proc.sig_mask or was_stopped:
++                    proc.pending_signals.add("SIGCONT")
++                else:
++                    self.events.append({"event": "signal_caught", "pid": proc.pid, "signal": "SIGCONT"})
++            if was_stopped:
++                self._drain_pending_signals(proc)
++            return
++
++        if sig in STOP_SIGNALS:
++            proc.pending_signals.discard("SIGCONT")
++
++        if sig == "SIGKILL":
++            if proc.pid != 1:
++                self._terminate_process(proc, exit_code=None, term_signal="SIGKILL")
++            return
++
++        if sig == "SIGSTOP":
++            if proc.pid != 1 and proc.state == "RUNNING":
++                proc.state = "STOPPED"
++                proc.stop_signal = "SIGSTOP"
++                proc.wait_event = {"kind": "STOPPED", "signal": "SIGSTOP"}
++                self.events.append({"event": "proc_stopped", "pid": proc.pid, "signal": "SIGSTOP"})
++            return
++
++        disp = proc.disposition(sig)
++        if disp == "SIG_IGN":
++            return
++        if sig in proc.sig_mask:
++            proc.pending_signals.add(sig)
++            return
++        if proc.state == "STOPPED":
++            if sig in STOP_SIGNALS and disp == "SIG_DFL":
++                return
++            proc.pending_signals.add(sig)
++            return
++        self._deliver_unblocked_running(proc, sig)
++
++    def _terminate_process(
++        self, proc: Process, exit_code: Optional[int], term_signal: Optional[str]
++    ) -> None:
++        if proc.state == "ZOMBIE":
++            return
++        before_non_orphaned = self._non_orphaned_pgrps()
++
+         proc.state = "ZOMBIE"
+         proc.exit_code = exit_code
+         proc.term_signal = term_signal
+@@ -136,11 +302,51 @@
+         else:
+             proc.wait_event = {"kind": "SIGNALED", "signal": term_signal}
+             self.events.append({"event": "proc_signaled", "pid": proc.pid, "signal": term_signal})
++
++        # Reparent all children (live and unreaped zombies) to PID 1
+         for child in sorted(self.procs.values(), key=lambda p: p.pid):
+             if child.ppid == proc.pid:
+                 child.ppid = 1
+-                self.events.append({"event": "proc_reparented", "pid": child.pid, "old_ppid": proc.pid, "new_ppid": 1})
++                self.events.append(
++                    {"event": "proc_reparented", "pid": child.pid, "old_ppid": proc.pid, "new_ppid": 1}
++                )
++
++        # Controlling process (session leader with CTTY) exit: detach CTTY and SIGHUP (+SIGCONT if stopped) fg pgrp
++        if proc.pid == proc.sid and proc.ctty is not None:
++            tty = self.ttys.get(proc.ctty)
++            if tty is not None and tty.session_id == proc.sid:
++                fg_pgid = tty.fg_pgid
++                tty.session_id = None
++                tty.fg_pgid = None
++                for q in sorted(self.procs.values(), key=lambda p: p.pid):
++                    if q.sid == proc.sid and q.ctty == tty.name:
++                        q.ctty = None
++                self.events.append(
++                    {"event": "ctty_detached", "tty": tty.name, "sid": proc.sid, "fg_pgid": fg_pgid}
++                )
++                if fg_pgid is not None:
++                    fg_pids = self._live_pgrp_pids(fg_pgid)
++                    for tpid in fg_pids:
++                        t = self.procs.get(tpid)
++                        if t is not None and t.state != "ZOMBIE":
++                            self._send_signal(t, "SIGHUP")
++                    for tpid in fg_pids:
++                        t = self.procs.get(tpid)
++                        if t is not None and t.state == "STOPPED":
++                            self._send_signal(t, "SIGCONT")
+ 
++        self._handle_newly_orphaned_pgrps(before_non_orphaned)
++
++    def _check_bg_sigttou(self, proc: Process, tty: VirtualTTY) -> None:
++        """Enforce POSIX background SIGTTOU check (used by tcsetpgrp, tty_set_tostop, TOSTOP tty_write)."""
++        if proc.ctty == tty.name and tty.session_id == proc.sid and proc.pgid != tty.fg_pgid:
++            if proc.disposition("SIGTTOU") == "SIG_IGN" or "SIGTTOU" in proc.sig_mask:
++                return
++            if self._is_pgrp_orphaned(proc.pgid):
++                raise _KernelError("EIO")
++            self._send_signal_pgrp(proc.pgid, "SIGTTOU")
++            raise _KernelError("EINTR", signal="SIGTTOU")
++
+     def op_fork(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+         parent = self._require_caller(cmd.get("pid"))
+         child_pid = self.next_pid
+@@ -171,36 +377,85 @@
+         code = cmd.get("code", 0)
+         if not _is_int(code):
+             raise _KernelError("EINVAL")
+-        self._terminate_basic(proc, exit_code=code, term_signal=None)
++        self._terminate_process(proc, exit_code=code, term_signal=None)
+         return {"op": "exit", "ok": True, "pid": proc.pid, "code": code}
+ 
+     def op_setsid(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter stub: missing leader/collision EPERM, CTTY detach, orphan check.
+         proc = self._require_caller(cmd.get("pid"))
++        if proc.pgid == proc.pid or any(
++            q.state != "ZOMBIE" and q.pgid == proc.pid for q in self.procs.values()
++        ):
++            raise _KernelError("EPERM")
++        before_non_orphaned = self._non_orphaned_pgrps()
+         proc.sid = proc.pid
+         proc.pgid = proc.pid
++        proc.ctty = None
++        self._handle_newly_orphaned_pgrps(before_non_orphaned)
+         return {"op": "setsid", "ok": True, "pid": proc.pid, "sid": proc.sid, "pgid": proc.pgid}
+ 
+     def op_setpgid(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter stub: missing POSIX ESRCH/EACCES/EPERM/EINVAL and orphan check.
+         caller = self._require_caller(cmd.get("caller"))
+         pid, pgid = cmd.get("pid", 0), cmd.get("pgid", 0)
+-        if not _is_int(pid) or not _is_int(pgid):
++        if not _is_int(pid) or not _is_int(pgid) or pid < 0 or pgid < 0:
+             raise _KernelError("EINVAL")
+         target_pid = caller.pid if pid == 0 else pid
+         new_pgid = target_pid if pgid == 0 else pgid
+         target = self.procs.get(target_pid)
+         if target is None or target.state == "ZOMBIE":
+             raise _KernelError("ESRCH")
++        if target.pid != caller.pid and target.ppid != caller.pid:
++            raise _KernelError("ESRCH")
++        if target.pid != caller.pid:
++            if target.sid != caller.sid:
++                raise _KernelError("EPERM")
++            if target.execed:
++                raise _KernelError("EACCES")
++        if target.pid == target.sid:
++            raise _KernelError("EPERM")
++        if new_pgid != target.pid:
++            if not self._pgrp_exists_in_session(new_pgid, caller.sid):
++                raise _KernelError("EPERM")
++        else:
++            if any(
++                q.state != "ZOMBIE" and q.pgid == new_pgid and q.sid != caller.sid
++                for q in self.procs.values()
++            ):
++                raise _KernelError("EPERM")
++
++        before_non_orphaned = self._non_orphaned_pgrps()
++        old_pgid = target.pgid
+         target.pgid = new_pgid
+-        return {"op": "setpgid", "ok": True, "caller": caller.pid, "pid": target_pid, "pgid": new_pgid}
++        if new_pgid != old_pgid:
++            self._handle_newly_orphaned_pgrps(before_non_orphaned)
++        return {"op": "setpgid", "ok": True, "caller": caller.pid, "pid": target.pid, "pgid": new_pgid}
+ 
+     def op_tiocsctty(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter stub: missing session-leader/busy/existing-CTTY checks and event.
+         proc = self._require_caller(cmd.get("pid"))
+         tty = self._require_tty(cmd.get("tty"))
+-        tty.session_id, tty.fg_pgid, proc.ctty = proc.sid, proc.pgid, tty.name
+-        return {"op": "tiocsctty", "ok": True, "pid": proc.pid, "tty": tty.name, "sid": proc.sid, "fg_pgid": proc.pgid}
++        steal = cmd.get("steal", False)
++        if not isinstance(steal, bool):
++            raise _KernelError("EINVAL")
++        if proc.pid != proc.sid:
++            raise _KernelError("EPERM")
++        if proc.ctty == tty.name and tty.session_id == proc.sid:
++            return {
++                "op": "tiocsctty", "ok": True, "pid": proc.pid,
++                "tty": tty.name, "sid": proc.sid, "fg_pgid": tty.fg_pgid,
++            }
++        if proc.ctty is not None:
++            raise _KernelError("EPERM")
++        if tty.session_id is not None and tty.session_id != proc.sid:
++            raise _KernelError("EPERM")
++        tty.session_id = proc.sid
++        tty.fg_pgid = proc.pgid
++        proc.ctty = tty.name
++        self.events.append(
++            {"event": "ctty_acquired", "tty": tty.name, "sid": proc.sid, "fg_pgid": proc.pgid}
++        )
++        return {
++            "op": "tiocsctty", "ok": True, "pid": proc.pid,
++            "tty": tty.name, "sid": proc.sid, "fg_pgid": tty.fg_pgid,
++        }
+ 
+     def op_tcgetpgrp(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+         proc = self._require_caller(cmd.get("pid"))
+@@ -210,13 +465,21 @@
+         return {"op": "tcgetpgrp", "ok": True, "pid": proc.pid, "tty": tty.name, "fg_pgid": tty.fg_pgid}
+ 
+     def op_tcsetpgrp(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter stub: missing ENOTTY/EPERM and background SIGTTOU/EIO check.
+         proc = self._require_caller(cmd.get("pid"))
+         tty = self._require_tty(cmd.get("tty"))
++        if proc.ctty != tty.name or tty.session_id != proc.sid:
++            raise _KernelError("ENOTTY")
+         pgid = cmd.get("pgid")
+         if not _is_int(pgid) or pgid <= 0:
+             raise _KernelError("EINVAL")
++        self._check_bg_sigttou(proc, tty)
++        if not self._pgrp_exists_in_session(pgid, proc.sid):
++            raise _KernelError("EPERM")
++        old_fg = tty.fg_pgid
+         tty.fg_pgid = pgid
++        self.events.append(
++            {"event": "fg_pgrp_changed", "tty": tty.name, "old_fg_pgid": old_fg, "new_fg_pgid": pgid}
++        )
+         return {"op": "tcsetpgrp", "ok": True, "pid": proc.pid, "tty": tty.name, "fg_pgid": pgid}
+ 
+     def op_tty_set_tostop(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+@@ -225,6 +488,7 @@
+         enabled = cmd.get("enabled")
+         if not isinstance(enabled, bool):
+             raise _KernelError("EINVAL")
++        self._check_bg_sigttou(proc, tty)
+         tty.tostop = enabled
+         return {"op": "tty_set_tostop", "ok": True, "pid": proc.pid, "tty": tty.name, "tostop": enabled}
+ 
+@@ -237,56 +501,84 @@
+         return {"op": "tty_feed", "ok": True, "tty": tty.name, "queued": len(tty.input_queue)}
+ 
+     def op_tty_read(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter skeleton: direct read without background SIGTTIN/EIO enforcement.
+         proc = self._require_caller(cmd.get("pid"))
+         tty = self._require_tty(cmd.get("tty"))
++        if proc.ctty == tty.name and tty.session_id == proc.sid and proc.pgid != tty.fg_pgid:
++            if (
++                proc.disposition("SIGTTIN") == "SIG_IGN"
++                or "SIGTTIN" in proc.sig_mask
++                or self._is_pgrp_orphaned(proc.pgid)
++            ):
++                raise _KernelError("EIO")
++            self._send_signal_pgrp(proc.pgid, "SIGTTIN")
++            raise _KernelError("EINTR", signal="SIGTTIN")
+         data = tty.input_queue.pop(0) if tty.input_queue else ""
+         return {"op": "tty_read", "ok": True, "pid": proc.pid, "tty": tty.name, "data": data}
+ 
+     def op_tty_write(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter skeleton: direct write without TOSTOP/SIGTTOU/EIO enforcement.
+         proc = self._require_caller(cmd.get("pid"))
+         tty = self._require_tty(cmd.get("tty"))
+         data = cmd.get("data")
+         if not isinstance(data, str):
+             raise _KernelError("EINVAL")
++        if tty.tostop:
++            self._check_bg_sigttou(proc, tty)
+         tty.output_log.append(data)
+         return {"op": "tty_write", "ok": True, "pid": proc.pid, "tty": tty.name, "bytes": len(data)}
+ 
+     def op_tty_input(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter stub: does not deliver keyboard signals to foreground pgrp.
+         tty = self._require_tty(cmd.get("tty"))
+         key = cmd.get("key")
+         if key not in KEY_TO_SIGNAL:
+             raise _KernelError("EINVAL")
++        sig = KEY_TO_SIGNAL[key]
++        targets: List[int] = []
++        if tty.session_id is not None and tty.fg_pgid is not None:
++            targets = self._send_signal_pgrp(tty.fg_pgid, sig)
+         return {
+             "op": "tty_input", "ok": True, "tty": tty.name, "key": key,
+-            "signal": KEY_TO_SIGNAL[key], "fg_pgid": tty.fg_pgid, "targets": [],
++            "signal": sig, "fg_pgid": tty.fg_pgid, "targets": targets,
+         }
+ 
+     def op_kill(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter skeleton: naive single-PID termination only.
+         caller = self._require_caller(cmd.get("caller"))
+         target, sig = cmd.get("target"), cmd.get("signal")
+         if not _is_int(target) or sig not in VALID_SIGNALS:
+             raise _KernelError("EINVAL")
+         if target == -1:
+             raise _KernelError("EPERM")
+-        if target <= 0 or target not in self.procs:
++        if target > 0:
++            proc = self.procs.get(target)
++            if proc is None:
++                raise _KernelError("ESRCH")
++            if proc.state == "ZOMBIE":
++                return {
++                    "op": "kill", "ok": True, "caller": caller.pid,
++                    "target": target, "signal": sig, "targets": [],
++                }
++            self._send_signal(proc, sig)
++            return {
++                "op": "kill", "ok": True, "caller": caller.pid,
++                "target": target, "signal": sig, "targets": [target],
++            }
++        target_pgid = caller.pgid if target == 0 else -target
++        live = self._live_pgrp_pids(target_pgid)
++        if not live:
+             raise _KernelError("ESRCH")
+-        proc = self.procs[target]
+-        if proc.state == "ZOMBIE":
+-            return {"op": "kill", "ok": True, "caller": caller.pid, "target": target, "signal": sig, "targets": []}
+-        if proc.pid != 1 and sig in {"SIGKILL", "SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT"}:
+-            self._terminate_basic(proc, exit_code=None, term_signal=sig)
+-        return {"op": "kill", "ok": True, "caller": caller.pid, "target": target, "signal": sig, "targets": [proc.pid]}
++        delivered = self._send_signal_pgrp(target_pgid, sig)
++        return {
++            "op": "kill", "ok": True, "caller": caller.pid,
++            "target": target, "signal": sig, "targets": delivered,
++        }
+ 
+     def op_sigaction(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+         proc = self._require_caller(cmd.get("pid"))
+         sig, disp = cmd.get("signal"), cmd.get("disposition")
+-        if sig not in VALID_SIGNALS or disp not in VALID_DISPOSITIONS:
++        if sig not in VALID_SIGNALS or disp not in VALID_DISPOSITIONS or sig in UNCATCHABLE_SIGNALS:
+             raise _KernelError("EINVAL")
+         proc.sig_dispositions[sig] = disp
++        if disp == "SIG_IGN":
++            proc.pending_signals.discard(sig)
+         return {"op": "sigaction", "ok": True, "pid": proc.pid, "signal": sig, "disposition": disp}
+ 
+     def op_sigprocmask(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+@@ -294,26 +586,38 @@
+         how, sigs = cmd.get("how"), cmd.get("signals")
+         if how not in VALID_MASK_OPS or not isinstance(sigs, list) or any(s not in VALID_SIGNALS for s in sigs):
+             raise _KernelError("EINVAL")
++        maskable = set(sigs) - UNCATCHABLE_SIGNALS
+         if how == "BLOCK":
+-            proc.sig_mask.update(sigs)
++            proc.sig_mask.update(maskable)
+         elif how == "UNBLOCK":
+             proc.sig_mask.difference_update(sigs)
+         else:
+-            proc.sig_mask = set(sigs)
+-        return {"op": "sigprocmask", "ok": True, "pid": proc.pid, "mask": _sort_signals(proc.sig_mask)}
++            proc.sig_mask = maskable
++        new_mask = _sort_signals(proc.sig_mask)
++        self._drain_pending_signals(proc)
++        return {"op": "sigprocmask", "ok": True, "pid": proc.pid, "mask": new_mask}
+ 
+     def op_waitpid(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+-        # Starter skeleton: basic zombie reaping for target == -1 or target > 0.
+         caller = self._require_caller(cmd.get("caller"))
+         target, options = cmd.get("target", -1), cmd.get("options", [])
+         if not _is_int(target) or not isinstance(options, list) or any(o not in VALID_WAIT_OPTIONS for o in options):
+             raise _KernelError("EINVAL")
+-        matches = [
+-            p for p in sorted(self.procs.values(), key=lambda x: x.pid)
+-            if p.ppid == caller.pid and (target <= 0 or p.pid == target)
+-        ]
++        opt_set = set(options)
++        matches: List[Process] = []
++        for proc in sorted(self.procs.values(), key=lambda x: x.pid):
++            if proc.ppid != caller.pid:
++                continue
++            if target > 0 and proc.pid != target:
++                continue
++            if target == 0 and proc.pgid != caller.pgid:
++                continue
++            if target < -1 and proc.pgid != -target:
++                continue
++            matches.append(proc)
++
+         if not matches:
+             raise _KernelError("ECHILD")
++
+         for child in matches:
+             if child.state == "ZOMBIE":
+                 del self.procs[child.pid]
+@@ -326,7 +630,29 @@
+                     "op": "waitpid", "ok": True, "caller": caller.pid, "reaped_pid": child.pid,
+                     "status": "SIGNALED", "exit_code": None, "signal": child.term_signal,
+                 }
+-        if "WNOHANG" in options:
++            if (
++                "WUNTRACED" in opt_set
++                and child.wait_event is not None
++                and child.wait_event.get("kind") == "STOPPED"
++            ):
++                stop_sig = child.wait_event["signal"]
++                child.wait_event = None
++                return {
++                    "op": "waitpid", "ok": True, "caller": caller.pid, "reaped_pid": child.pid,
++                    "status": "STOPPED", "exit_code": None, "signal": stop_sig,
++                }
++            if (
++                "WCONTINUED" in opt_set
++                and child.wait_event is not None
++                and child.wait_event.get("kind") == "CONTINUED"
++            ):
++                child.wait_event = None
++                return {
++                    "op": "waitpid", "ok": True, "caller": caller.pid, "reaped_pid": child.pid,
++                    "status": "CONTINUED", "exit_code": None, "signal": "SIGCONT",
++                }
++
++        if "WNOHANG" in opt_set:
+             return {
+                 "op": "waitpid", "ok": True, "caller": caller.pid, "reaped_pid": 0,
+                 "status": "NONE", "exit_code": None, "signal": None,
+@@ -337,9 +663,9 @@
+         pgid = cmd.get("pgid")
+         if not _is_int(pgid) or pgid <= 0:
+             raise _KernelError("EINVAL")
+-        if not any(p.state != "ZOMBIE" and p.pgid == pgid for p in self.procs.values()):
++        if not self._live_pgrp_pids(pgid):
+             raise _KernelError("ESRCH")
+-        return {"op": "is_pgrp_orphaned", "ok": True, "pgid": pgid, "orphaned": False}
++        return {"op": "is_pgrp_orphaned", "ok": True, "pgid": pgid, "orphaned": self._is_pgrp_orphaned(pgid)}
+ 
+     def execute_op(self, cmd: Dict[str, Any]) -> Dict[str, Any]:
+         op = cmd.get("op")

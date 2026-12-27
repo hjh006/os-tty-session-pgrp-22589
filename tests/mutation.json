@@ -1,0 +1,20 @@
+{
+  "name": "omit_sigcont_on_orphaned_stopped_pgrp",
+  "description": "Subtle 1-hunk POSIX fault: sends SIGHUP to a newly orphaned stopped process group but omits the mandatory follow-up SIGCONT, leaving stopped members stranded with pending SIGHUP instead of waking up to handle/terminate on SIGHUP.",
+  "target_file": "engine.py",
+  "hunk": {
+    "target": "            for tpid in pids:\n                t = self.procs.get(tpid)\n                if t is not None and t.state != \"ZOMBIE\":\n                    self._send_signal(t, \"SIGHUP\")\n            for tpid in pids:\n                t = self.procs.get(tpid)\n                if t is not None and t.state != \"ZOMBIE\":\n                    self._send_signal(t, \"SIGCONT\")",
+    "replacement": "            for tpid in pids:\n                t = self.procs.get(tpid)\n                if t is not None and t.state != \"ZOMBIE\":\n                    self._send_signal(t, \"SIGHUP\")"
+  },
+  "expected_min_failed_cases": 5,
+  "expected_caught_cases": [
+    "core_12_orphan_pgrp_exit_sighup_sigcont",
+    "core_14_orphan_pgrp_triggered_by_setpgid",
+    "edge_04_orphan_pgrp_partial_stopped_sends_to_all_members",
+    "edge_05_orphan_pgrp_stopped_member_ignores_or_catches_sighup",
+    "edge_06_orphan_pgrp_stopped_member_blocks_sighup_then_unblocks",
+    "edge_07_orphan_pgrp_cascading_two_level_chain",
+    "edge_08_orphan_pgrp_triggered_by_setsid",
+    "edge_15_session_leader_exit_with_stopped_fg_and_stopped_bg_and_running_bg"
+  ]
+}

@@ -1,0 +1,26 @@
+test_01_static_no_host_os_or_pty_imports (test.TestPosixTeachingKernel) ... ok
+test_02_boot_init_immortality_and_caller_validation (test.TestPosixTeachingKernel) ... ok
+test_03_setsid_leader_collision_ctty_detach_and_orphan_sweep (test.TestPosixTeachingKernel) ... ok
+test_04_setsid_newly_orphans_stopped_child_pgrp (test.TestPosixTeachingKernel) ... ok
+test_05_setpgid_validation_precedence_and_rules (test.TestPosixTeachingKernel) ... ok
+test_06_setpgid_parent_joining_child_pgrp_triggers_orphan_sweep (test.TestPosixTeachingKernel) ... ok
+test_07_tiocsctty_tcgetpgrp_tcsetpgrp_and_steal_denied (test.TestPosixTeachingKernel) ... ok
+test_08_background_tty_read_write_tostop_and_asymmetry (test.TestPosixTeachingKernel) ... ok
+test_09_orphaned_bg_io_returns_eio_and_tty_stop_signals_discarded (test.TestPosixTeachingKernel) ... ok
+test_10_session_leader_exit_hangup_fg_and_orphan_bg_sweep (test.TestPosixTeachingKernel) ... ok
+test_11_cascading_orphan_chain_and_ign_breaks_cascade (test.TestPosixTeachingKernel) ... ok
+test_12_tty_input_ctrl_c_z_backslash (test.TestPosixTeachingKernel) ... ok
+test_13_signal_state_machine_cont_stop_mask_order_and_exec (test.TestPosixTeachingKernel) ... ok
+test_14_sigcont_catch_drained_after_lower_pending_signals (test.TestPosixTeachingKernel) ... ok
+test_15_waitpid_wuntraced_wcontinued_pgid_targets_and_kill_groups (test.TestPosixTeachingKernel) ... ok
+test_16_stopped_killed_immediately_by_sigkill_and_reparent_zombie (test.TestPosixTeachingKernel) ... ok
+test_17_drain_stops_when_stopped_and_canonical_order (test.TestPosixTeachingKernel) ... ok
+test_18_orphan_sweep_sends_sigcont_to_running_member_and_deferred_tstp (test.TestPosixTeachingKernel) ... ok
+test_19_all_11_canonical_events_and_tty_ctrl_z_orphan (test.TestPosixTeachingKernel) ... ok
+test_20_running_sigcont_catch_and_stopped_event_overwrite (test.TestPosixTeachingKernel) ... ok
+test_21_waitpid_skips_unwanted_stopped_and_ctrl_c_leader_same_pgrp (test.TestPosixTeachingKernel) ... ok
+
+----------------------------------------------------------------------
+Ran 21 tests in 0.007s
+
+OK

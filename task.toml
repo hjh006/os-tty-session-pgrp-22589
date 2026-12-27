@@ -1,0 +1,37 @@
+version = "1.0"
+
+[metadata]
+id = "os-tty-session-pgrp-22589"
+order_id = 22589
+title = "In-Memory POSIX Teaching-Kernel Simulator: Terminal Sessions, Process Groups, Controlling TTY, Job Control, Orphaned Pgrps & Signal/Wait State Machine"
+domain = "os-kernel"
+category = "feature-implementation"
+difficulty = "expert"
+language = "python"
+python_min = "3.9"
+stdlib_only = true
+tags = [
+  "os-kernel",
+  "posix-sessions",
+  "process-groups",
+  "controlling-tty",
+  "job-control",
+  "sigttin-sigttou-tostop",
+  "orphaned-process-group",
+  "waitpid-signals",
+]
+
+[verifier]
+timeout_sec = 120.0
+command = "bash tests/test.sh"
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+dockerfile = "environment/Dockerfile"
+workdir = "/workspace"
+build_timeout_sec = 180.0
+cpus = 2
+memory_mb = 2048
+storage_mb = 2048

@@ -1,0 +1,51 @@
+Runtime: Python 3.9.6 on darwin | answer.patch=OK | oracle_independent=OK
+
+=== STARTER (/Users/simon/.gemini/antigravity/scratch/clawhunt-b6/os-tty-session-pgrp-22589/starter) ===
+  base_tests=PASS | cand_tests=N/A | cli_smoke=PASS | determinism=PASS | immutability=PASS
+  groups: core: 1/16 (2.25/36.00) | edge: 0/20 (0.00/14.00) | legacy: 6/6 (10.00/10.00)
+  hidden_cases: 7/42 | automated_score: 12.25/60.00
+  failed_cases (35):
+    - [core] core_01_setsid_new_session_and_eperm_leader: results[0] (setsid) mismatch: expected {'op': 'setsid', 'ok': False, 'errno': 'EPERM'}, got {'op': 'setsid', 'ok': True, 'pid': 1, 'sid': 1, 'pgid': 1}
+    - [core] core_03_setpgid_errno_matrix: POSIX invariant violation: Process group 2 spans multiple sessions (2 vs 6)
+    - [core] core_04_tiocsctty_acquire_steal_denied_and_tcgetpgrp: POSIX invariant violation: Process 3 (sid=2) attached to inconsistent ctty 'tty0'
+    - [core] core_05_session_leader_exit_ctty_hangup_fg_only: POSIX invariant violation: Process 3 (sid=2) attached to inconsistent ctty 'tty0'
+    - [core] core_06_tcsetpgrp_switch_and_bg_sigttou: POSIX invariant violation: Detached TTY tty1 still has fg_pgid=4
+    - [core] core_07_tty_keyboard_signals_fg_pgrp_only: results[10] (tty_input) mismatch: expected {'op': 'tty_input', 'ok': True, 'tty': 'tty0', 'key': 'CTRL_Z', 'signal': 'SIGTSTP', 'fg_pgid': 3, 'targets': [3, 4]}, got {'op': 'tty_input', 'ok': True, 'tty': 'tty0', 'key': 'CTRL_Z', 'signal': 'SIGTSTP', 'fg_pgid': 3, 'targets': []}
+    - [core] core_08_bg_tty_read_sigttin_and_eio_rules: results[7] (tty_read) mismatch: expected {'op': 'tty_read', 'ok': False, 'errno': 'EINTR', 'signal': 'SIGTTIN'}, got {'op': 'tty_read', 'ok': True, 'pid': 3, 'tty': 'tty0', 'data': 'top_secret'}
+    - [core] core_09_bg_tty_read_orphaned_pgrp_eio: results[7] (is_pgrp_orphaned) mismatch: expected {'op': 'is_pgrp_orphaned', 'ok': True, 'pgid': 2, 'orphaned': True}, got {'op': 'is_pgrp_orphaned', 'ok': True, 'pgid': 2, 'orphaned': False}
+    - [core] core_10_bg_tty_write_tostop_off_vs_on: results[8] (tty_write) mismatch: expected {'op': 'tty_write', 'ok': False, 'errno': 'EINTR', 'signal': 'SIGTTOU'}, got {'op': 'tty_write', 'ok': True, 'pid': 3, 'tty': 'tty0', 'bytes': 13}
+    - [core] core_11_bg_tty_write_tostop_orphaned_eio: results[7] (tty_write) mismatch: expected {'op': 'tty_write', 'ok': False, 'errno': 'EIO'}, got {'op': 'tty_write', 'ok': True, 'pid': 2, 'tty': 'tty0', 'bytes': 6}
+    ... and 25 more
+  blockers (2): B2: Core cases incomplete (1/16); B3: Edge cases incomplete (0/20)
+
+=== SOLUTION (/Users/simon/.gemini/antigravity/scratch/clawhunt-b6/os-tty-session-pgrp-22589/solution) ===
+  base_tests=PASS | cand_tests=PASS | cli_smoke=PASS | determinism=PASS | immutability=PASS
+  groups: core: 16/16 (36.00/36.00) | edge: 20/20 (14.00/14.00) | legacy: 6/6 (10.00/10.00)
+  hidden_cases: 42/42 | automated_score: 60.00/60.00
+  blockers: 0
+
+=== MUTANT (/var/folders/lg/kkgs281s5clcv5svq0s11qz00000gn/T/b6_mutant_pvdzbk0g/mutant) ===
+  base_tests=PASS | cand_tests=N/A | cli_smoke=PASS | determinism=PASS | immutability=PASS
+  groups: core: 14/16 (31.50/36.00) | edge: 12/20 (8.40/14.00) | legacy: 6/6 (10.00/10.00)
+  hidden_cases: 32/42 | automated_score: 49.90/60.00
+  mutant (omit_sigcont_on_orphaned_stopped_pgrp): CAUGHT | failed=10 case(s)
+  failed_cases (10):
+    - [core] core_12_orphan_pgrp_exit_sighup_sigcont: results[9] (waitpid) mismatch: expected {'op': 'waitpid', 'ok': True, 'caller': 1, 'reaped_pid': 4, 'status': 'SIGNALED', 'exit_code': None, 'signal': 'SIGHUP'}, got {'op': 'waitpid', 'ok': False, 'errno': 'EAGAIN'}
+    - [core] core_14_orphan_pgrp_triggered_by_setpgid: procs[4].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+    - [edge] edge_04_orphan_pgrp_partial_stopped_sends_to_all_members: procs[5].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+    - [edge] edge_05_orphan_pgrp_stopped_member_ignores_or_catches_sighup: procs[4].state mismatch: expected 'RUNNING', got 'STOPPED'
+    - [edge] edge_06_orphan_pgrp_stopped_member_blocks_sighup_then_unblocks: results[9] (sigprocmask) mismatch: expected {'op': 'sigprocmask', 'ok': True, 'pid': 4, 'mask': []}, got {'op': 'sigprocmask', 'ok': False, 'errno': 'EPROCESS_STOPPED'}
+    - [edge] edge_07_orphan_pgrp_cascading_two_level_chain: procs[3].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+    - [edge] edge_08_orphan_pgrp_triggered_by_setsid: procs[4].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+    - [edge] edge_12_multi_member_pgrp_kept_non_orphaned_by_one_member: procs[5].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+    - [edge] edge_15_session_leader_exit_with_stopped_fg_and_stopped_bg_and_running_bg: procs[4].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+    - [edge] edge_20_full_interactive_shell_job_control_lifecycle: procs[5].state mismatch: expected 'ZOMBIE', got 'STOPPED'
+  blockers (2): B2: Core cases incomplete (14/16); B3: Edge cases incomplete (12/20)
+
+=== TRIAL (/Users/simon/.gemini/antigravity/scratch/clawhunt-b6/os-tty-session-pgrp-22589/trial) ===
+  base_tests=PASS | cand_tests=PASS | cli_smoke=PASS | determinism=PASS | immutability=PASS
+  groups: core: 16/16 (36.00/36.00) | edge: 20/20 (14.00/14.00) | legacy: 6/6 (10.00/10.00)
+  hidden_cases: 42/42 | automated_score: 60.00/60.00
+  blockers: 0
+
+OVERALL VERIFICATION: PASS

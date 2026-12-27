@@ -1,0 +1,12 @@
+{
+  "ttys": ["tty0"],
+  "ops": [
+    {"op": "fork", "pid": 1},
+    {"op": "exec", "pid": 2, "program": "worker"},
+    {"op": "tty_feed", "tty": "tty0", "data": "hello\n"},
+    {"op": "tty_read", "pid": 2, "tty": "tty0"},
+    {"op": "tty_write", "pid": 2, "tty": "tty0", "data": "ack:hello\n"},
+    {"op": "exit", "pid": 2, "code": 0},
+    {"op": "waitpid", "caller": 1, "target": 2, "options": []}
+  ]
+}

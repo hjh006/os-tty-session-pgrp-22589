@@ -1,0 +1,43 @@
+{
+  "benchmark_id": "os-tty-session-pgrp-22589",
+  "order_id": 22589,
+  "candidate": "trial",
+  "model": "Google Gemini Pro (independent blind-context trial)",
+  "prepared_at_utc": "2026-12-27T13:13:42Z",
+  "collected_at_utc": "2026-12-27T13:18:04Z",
+  "engine_sha256": "f9d3d6239e5cc061ae702525a18f747094bc6076b2bb1b6a12317d67f4a428e1",
+  "automated_evaluation": {
+    "base_tests": "8/8 PASS",
+    "self_tests": "21/21 PASS",
+    "hidden_cases": "42/42 PASS (100.00%)",
+    "core": "16/16 (36.00/36.00)",
+    "edge": "20/20 (14.00/14.00)",
+    "legacy": "6/6 (10.00/10.00)",
+    "blockers": [],
+    "automated_score": 60.0,
+    "automated_max": 60.0
+  },
+  "structured_review": {
+    "code_quality": {
+      "Q1_posix_session_pgrp_ctty_semantics": 10,
+      "Q2_orphan_sweep_and_signal_state_machine": 10
+    },
+    "test_quality": {
+      "T1_setsid_setpgid_ctty_tests": 5,
+      "T2_job_control_sigttin_sigttou_tests": 5,
+      "T3_orphan_pgrp_and_waitpid_tests": 5
+    },
+    "modification_scope": {
+      "S_scope_compliance": 3
+    },
+    "code_conventions": {
+      "F_readability_and_stdlib_hygiene": 2
+    },
+    "review_score": 40.0,
+    "review_max": 40.0,
+    "notes": "Independent blind trial implemented complete pure in-memory POSIX.1-2017 session, process group, controlling TTY, background SIGTTIN/SIGTTOU+TOSTOP asymmetry, cascading orphaned process group SIGHUP+SIGCONT sweep, and waitpid(WUNTRACED|WCONTINUED) state machine with zero host-OS calls, passing 42/42 hidden cases and 21/21 self-tests with 0 blockers."
+  },
+  "total_score": 100.0,
+  "total_max": 100.0,
+  "verdict": "PASS"
+}
